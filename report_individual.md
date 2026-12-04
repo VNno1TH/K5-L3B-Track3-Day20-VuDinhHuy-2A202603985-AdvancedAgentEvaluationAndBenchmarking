@@ -1,4 +1,4 @@
-# Report C-M1 — VuDinhHuy-2A202603985
+# Report C-M1 — Vũ Đình Huy-2A202603985
 
 Frozen at `2026-12-04T21:56:42+07:00` · benchmark `tau2-bench-retail` @ `7c1e4b9a2f05` · harness `9c44ad16d24c` (git, dirty=False)
 
