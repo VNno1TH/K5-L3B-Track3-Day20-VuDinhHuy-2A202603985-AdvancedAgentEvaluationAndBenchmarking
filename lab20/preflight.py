@@ -168,8 +168,56 @@ def verify_pilot(out_dir: str | Path, expected_tasks: int = 3) -> list[str]:
         (report the offending task_id/trial/attempt);
       * no record ended with an environment problem: status 'error' or termination_reason 'infra_error'.
     """
-    # TODO(Pre-flight 3 – pilot check): implement the pilot checks listed in the docstring
-    raise NotImplementedError("TODO(Pre-flight 3 – pilot check)")
+    out_dir = Path(out_dir)
+    results_file = out_dir / "results.jsonl"
+    if not results_file.exists():
+        return [f"{results_file} missing"]
+
+    records = read_jsonl(results_file)
+    problems: list[str] = []
+    distinct_tasks = {r.get("task_id") for r in records if isinstance(r.get("task_id"), str)}
+    if len(distinct_tasks) != expected_tasks:
+        problems.append(f"expected {expected_tasks} distinct task_ids, got {len(distinct_tasks)}")
+
+    def _is_int(v) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    fresh = fresh_db_hash()
+    for idx, r in enumerate(records):
+        loc = f"{r.get('task_id')}/t{r.get('trial')}/a{r.get('attempt')} (row {idx})"
+        for field, expected_type in PILOT_REQUIRED.items():
+            if field not in r:
+                problems.append(f"{loc}: missing field {field}")
+                continue
+            val = r[field]
+            if expected_type is int:
+                if not _is_int(val):
+                    problems.append(f"{loc}: field {field} has wrong type {type(val).__name__}")
+            elif not isinstance(val, expected_type):
+                problems.append(f"{loc}: field {field} has wrong type {type(val).__name__}")
+
+        if r.get("status") not in {"pass", "fail", "error"}:
+            problems.append(f"{loc}: invalid status {r.get('status')!r}")
+
+        at = r.get("agent_tokens")
+        if isinstance(at, dict):
+            for k in ("input", "cached_input", "output"):
+                if k not in at or not _is_int(at[k]):
+                    problems.append(f"{loc}: agent_tokens.{k} missing or not int")
+
+        st = r.get("sim_tokens")
+        if isinstance(st, dict):
+            for k in ("input", "output"):
+                if k not in st or not _is_int(st[k]):
+                    problems.append(f"{loc}: sim_tokens.{k} missing or not int")
+
+        if r.get("initial_db_hash") != fresh:
+            problems.append(f"{loc}: dirty initial_db_hash")
+
+        if r.get("status") == "error" or r.get("termination_reason") == "infra_error":
+            problems.append(f"{loc}: environment problem (status={r.get('status')!r}, termination_reason={r.get('termination_reason')!r})")
+
+    return problems
 
 
 def should_fallback(health_events: list[dict], spent_usd: float, budget_usd: float,
@@ -184,5 +232,23 @@ def should_fallback(health_events: list[dict], spent_usd: float, budget_usd: flo
     Return (decision, reason) where reason is a short English sentence that mentions the longest streak in
     minutes (1 decimal) or the budget figures.
     """
-    # TODO(Pre-flight 4 – fallback rule): decide whether to switch to BFCL multi-turn
-    raise NotImplementedError("TODO(Pre-flight 4 – fallback rule)")
+    if spent_usd > budget_usd:
+        return True, f"Spend ${spent_usd:.2f} exceeded budget ${budget_usd:.2f}."
+
+    sorted_events = sorted(health_events, key=lambda e: datetime.fromisoformat(e["ts"]))
+    max_streak_min = 0.0
+    streak_start: datetime | None = None
+    for ev in sorted_events:
+        ts = datetime.fromisoformat(ev["ts"])
+        if not ev.get("ok", False):
+            if streak_start is None:
+                streak_start = ts
+            dur_min = (ts - streak_start).total_seconds() / 60.0
+            if dur_min > max_streak_min:
+                max_streak_min = dur_min
+        else:
+            streak_start = None
+
+    if max_streak_min > window_min:
+        return True, f"Longest simulator failure streak was {max_streak_min:.1f} min (> {window_min:.1f} min)."
+    return False, f"Longest simulator failure streak was {max_streak_min:.1f} min (<= {window_min:.1f} min) and spend ${spent_usd:.2f} <= ${budget_usd:.2f}."
